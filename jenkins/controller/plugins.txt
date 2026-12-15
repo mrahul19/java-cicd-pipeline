@@ -1,0 +1,22 @@
+# Installed at image build time; versions resolve to the latest release compatible with the LTS core.
+# Config as code: the controller (casc/jenkins.yaml) and the jobs (casc/jobs.groovy)
+configuration-as-code
+job-dsl
+# One folder per service
+cloudbees-folder
+# Pipelines, with stage view and graph
+workflow-aggregator
+pipeline-stage-view
+pipeline-graph-view
+# Checkout from GitHub
+git
+# Controller starts the build agent over SSH
+ssh-slaves
+# Inject the Docker Hub token into builds
+credentials-binding
+# Test results and JaCoCo coverage
+junit
+coverage
+# Nicer logs, clean workspaces
+timestamper
+ws-cleanup

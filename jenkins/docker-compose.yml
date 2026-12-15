@@ -1,0 +1,59 @@
+# Jenkins controller + one SSH build agent, all defined as code.
+#
+#   cd jenkins
+#   ./setup.sh                 # once: SSH keys + .env with a random admin password
+#   docker compose up -d --build
+#   open http://localhost:8080  (user: admin, password: JENKINS_ADMIN_PASSWORD in jenkins/.env)
+
+name: jenkins
+
+services:
+  controller:
+    build: controller
+    image: java-cicd/jenkins-controller:local
+    ports:
+      - "127.0.0.1:8080:8080"
+    env_file: .env
+    volumes:
+      - jenkins_home:/var/jenkins_home
+      - ./casc:/var/jenkins_conf:ro
+    secrets:
+      - agent_key
+      - agent_host_key.pub
+    mem_limit: 1536m
+    restart: unless-stopped
+
+  agent:
+    build: agent
+    image: java-cicd/jenkins-agent:local
+    # Builds run here. The Docker socket lets the agent build and run images on the host engine.
+    # That is root-equivalent access to Docker, acceptable for a single-user local lab only.
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - agent_workspace:/home/jenkins/agent
+      - maven_cache:/home/jenkins/.m2
+    secrets:
+      - agent_key.pub
+      - agent_host_key
+    mem_limit: 2g
+    restart: unless-stopped
+
+secrets:
+  agent_key:
+    file: secrets/agent_key
+  agent_key.pub:
+    file: secrets/agent_key.pub
+  agent_host_key:
+    file: secrets/agent_host_key
+  agent_host_key.pub:
+    file: secrets/agent_host_key.pubkey
+
+volumes:
+  jenkins_home:
+  agent_workspace:
+  maven_cache:
+
+networks:
+  default:
+    # Fixed name so pipelines can attach smoke-test containers to it
+    name: cicd-jenkins

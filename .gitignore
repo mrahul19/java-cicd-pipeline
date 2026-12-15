@@ -29,3 +29,4 @@ Thumbs.db
 *.pem
 *.key
 kubeconfig*
+jenkins/secrets/

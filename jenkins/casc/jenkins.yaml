@@ -1,0 +1,76 @@
+# Jenkins Configuration as Code: the whole controller is defined here.
+# Values in ${...} come from jenkins/.env (git-ignored) or the files in jenkins/secrets/.
+
+jenkins:
+  systemMessage: >-
+    java-cicd-pipeline. Configured as code (jenkins/casc). The controller runs no builds;
+    everything runs on the SSH build agent.
+  # Controller ("master") only schedules; the agent ("slave") does the work
+  numExecutors: 0
+  mode: EXCLUSIVE
+
+  securityRealm:
+    local:
+      allowsSignup: false
+      users:
+        - id: admin
+          name: Admin
+          password: ${JENKINS_ADMIN_PASSWORD}
+  authorizationStrategy:
+    loggedInUsersCanDoAnything:
+      allowAnonymousRead: false
+
+  nodes:
+    - permanent:
+        name: build-agent
+        nodeDescription: Linux build agent (JDK 21, Maven wrapper, Docker CLI)
+        labelString: linux maven docker
+        numExecutors: 2
+        remoteFS: /home/jenkins/agent
+        retentionStrategy: always
+        launcher:
+          ssh:
+            host: agent
+            port: 22
+            credentialsId: agent-ssh-key
+            javaPath: /opt/java/openjdk/bin/java
+            launchTimeoutSeconds: 60
+            maxNumRetries: 20
+            retryWaitTime: 10
+            sshHostKeyVerificationStrategy:
+              manuallyProvidedKeyVerificationStrategy:
+                key: ${readFile:/run/secrets/agent_host_key.pub}
+
+  globalNodeProperties:
+    - envVars:
+        env:
+          # Empty = images are built and scanned but not pushed
+          - key: DOCKERHUB_USER
+            value: ${DOCKERHUB_USER:-}
+
+credentials:
+  system:
+    domainCredentials:
+      - credentials:
+          - basicSSHUserPrivateKey:
+              scope: SYSTEM
+              id: agent-ssh-key
+              username: jenkins
+              description: Key the controller uses to start the build agent
+              privateKeySource:
+                directEntry:
+                  privateKey: ${readFile:/run/secrets/agent_key}
+          - string:
+              scope: GLOBAL
+              id: dockerhub-token
+              description: Docker Hub access token (read and write)
+              secret: ${DOCKERHUB_TOKEN:-not-set}
+
+unclassified:
+  location:
+    url: http://localhost:8080/
+  timestamper:
+    allPipelines: true
+
+jobs:
+  - file: /var/jenkins_conf/jobs.groovy
