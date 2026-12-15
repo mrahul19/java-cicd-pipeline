@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Add product | ABC Technologies</title>
+    <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<header>
+    <a class="brand" href="./">ABC Technologies</a>
+    <nav><a href="addProduct.html">Add product</a><a href="displayProduct">View products</a></nav>
+</header>
+<main>
+    <h1>Add a product</h1>
+    <form method="post" action="addProduct">
+        <label for="name">Product name</label>
+        <input id="name" name="name" type="text" maxlength="100" required>
+
+        <label for="description">Description</label>
+        <textarea id="description" name="description" maxlength="500" rows="3"></textarea>
+
+        <label for="price">Price (&#8377;)</label>
+        <input id="price" name="price" type="number" min="0" max="10000000" step="1" required>
+
+        <button type="submit">Add product</button>
+    </form>
+</main>
+<footer>Retail module</footer>
+</body>
+</html>

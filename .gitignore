@@ -1,20 +1,31 @@
+# Build output
 target/
 *.class
 *.war
 *.jar
 *.log
+
+# IDEs
 .idea/
 *.iml
 .vscode/
 .settings/
 .classpath
 .project
+
+# OS / editor junk
 *.swp
 *.swo
 *~
 .DS_Store
 Thumbs.db
-.env
-node_modules/
 *.bak
 *.tmp
+
+# Secrets: never commit real values (use *.example files instead)
+.env
+*.env
+!*.env.example
+*.pem
+*.key
+kubeconfig*

@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Add user | XYZ Technologies</title>
+    <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<header>
+    <a class="brand" href="./">XYZ Technologies</a>
+    <nav><a href="addUser.html">Add user</a><a href="viewUsers">Manage users</a></nav>
+</header>
+<main>
+    <h1>Add a user</h1>
+    <form method="post" action="addUser">
+        <label for="name">Full name</label>
+        <input id="name" name="name" type="text" maxlength="100" required>
+
+        <label for="email">Email</label>
+        <input id="email" name="email" type="email" maxlength="254" required>
+
+        <label for="age">Age</label>
+        <input id="age" name="age" type="number" min="13" max="120" step="1" required>
+
+        <button type="submit">Add user</button>
+    </form>
+</main>
+<footer>Admin module</footer>
+</body>
+</html>
