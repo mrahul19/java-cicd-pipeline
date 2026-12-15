@@ -60,6 +60,14 @@ credentials:
               privateKeySource:
                 directEntry:
                   privateKey: ${readFile:/run/secrets/agent_key}
+          - basicSSHUserPrivateKey:
+              scope: GLOBAL
+              id: docker-host-ssh
+              username: deploy
+              description: Key Ansible uses to deploy to the Docker host
+              privateKeySource:
+                directEntry:
+                  privateKey: ${readFile:/run/secrets/deploy_key}
           - string:
               scope: GLOBAL
               id: dockerhub-token

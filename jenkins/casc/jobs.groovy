@@ -4,7 +4,8 @@
 //   1-compile   compile the source
 //   2-test      run unit tests, publish results and coverage
 //   3-package   build the WAR and the Docker image (Tomcat + WAR)
-//   ci-chain    a pipeline that runs 1 -> 2 -> 3 in order and stops at the first failure
+//   4-deploy    Ansible builds the image on the Docker host from the WAR and runs the container
+//   ci-chain    a pipeline that runs 1 -> 2 -> 3 -> 4 in order and stops at the first failure
 //
 // Plus the full delivery pipeline, java-cicd-pipeline, defined by the Jenkinsfile in the repo.
 
@@ -72,8 +73,44 @@ services.each { app, title ->
         }
     }
 
+    pipelineJob("${app}/4-deploy") {
+        description("Ansible: copies the WAR to the Docker host, builds the image there and (re)starts the container.")
+        logRotator { numToKeep(15) }
+        definition {
+            cps {
+                sandbox(true)
+                script("""\
+                    pipeline {
+                        agent { label 'docker' }
+                        options { timestamps() }
+                        stages {
+                            stage('Checkout') {
+                                steps { git url: '${repo}', branch: 'main' }
+                            }
+                            stage('Package WAR') {
+                                steps { sh './mvnw -B -ntp -pl ${module} clean package -DskipTests' }
+                            }
+                            stage('Ansible deploy') {
+                                steps {
+                                    withCredentials([sshUserPrivateKey(credentialsId: 'docker-host-ssh', keyFileVariable: 'DEPLOY_KEY')]) {
+                                        dir('ansible') {
+                                            sh '''
+                                                ansible-playbook deploy-docker.yml --private-key "\$DEPLOY_KEY" \\\\
+                                                  -e app=${app} -e version="1.0.\$BUILD_NUMBER-ansible" -e image_source=build
+                                            '''
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    """.stripIndent())
+            }
+        }
+    }
+
     pipelineJob("${app}/ci-chain") {
-        description("Runs 1-compile, 2-test and 3-package in order (the brief's 'pipeline to execute the jobs').")
+        description("Runs 1-compile, 2-test, 3-package and 4-deploy in order (the brief's 'pipeline to execute the jobs').")
         logRotator { numToKeep(15) }
         definition {
             cps {
@@ -86,6 +123,7 @@ services.each { app, title ->
                             stage('Compile') { steps { build job: '1-compile' } }
                             stage('Test')    { steps { build job: '2-test' } }
                             stage('Package') { steps { build job: '3-package' } }
+                            stage('Deploy')  { steps { build job: '4-deploy' } }
                         }
                     }
                     '''.stripIndent())

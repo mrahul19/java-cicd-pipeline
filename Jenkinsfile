@@ -2,7 +2,9 @@
 // Runs on the SSH build agent (label 'docker'), never on the controller.
 //
 // Compile -> Test (+ coverage gate) -> Package (WAR) -> Docker image -> Image scan -> Smoke test -> Push
-// Push runs only when DOCKERHUB_USER is set (jenkins/.env); otherwise images stay local.
+//   -> Deploy to the Docker host with Ansible
+// Push runs only when DOCKERHUB_USER is set (jenkins/.env); otherwise images stay local
+// and Ansible builds the image on the Docker host from the WAR instead.
 
 def APPS = []
 
@@ -158,11 +160,32 @@ pipeline {
                 }
             }
         }
+
+        stage('Deploy to Docker host (Ansible)') {
+            steps {
+                script {
+                    // Pushed images are pulled by the host (build once, deploy the same bits);
+                    // without Docker Hub, Ansible builds the image on the host from the WAR instead.
+                    env.IMAGE_SOURCE = env.DOCKERHUB_USER?.trim() ? 'registry' : 'build'
+                    withCredentials([sshUserPrivateKey(credentialsId: 'docker-host-ssh', keyFileVariable: 'DEPLOY_KEY')]) {
+                        dir('ansible') {
+                            APPS.each { app ->
+                                sh """
+                                    ansible-playbook deploy-docker.yml --private-key "\$DEPLOY_KEY" \\
+                                      -e app=${app} -e version="\$VERSION" \\
+                                      -e image_ns="\$IMAGE_NS" -e image_source="\$IMAGE_SOURCE"
+                                """
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     post {
         success {
-            echo "Delivered ${env.IMAGE_NS}/{${APPS.join(',')}}:${env.VERSION}"
+            echo "Delivered ${env.IMAGE_NS}/{${APPS.join(',')}}:${env.VERSION}, live on the Docker host (ports 9081 / 9082)"
         }
     }
 }

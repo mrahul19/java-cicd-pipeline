@@ -1,9 +1,13 @@
-# Jenkins controller + one SSH build agent, all defined as code.
+# The local CI/CD lab, all defined as code:
+#   controller   Jenkins controller (schedules only)
+#   agent        Jenkins SSH build agent (builds, tests, Docker images, runs Ansible)
+#   docker-host  separate Docker host that Ansible deploys to over SSH
 #
 #   cd jenkins
 #   ./setup.sh                 # once: SSH keys + .env with a random admin password
 #   docker compose up -d --build
 #   open http://localhost:8080  (user: admin, password: JENKINS_ADMIN_PASSWORD in jenkins/.env)
+#   apps deployed by Ansible:  http://localhost:9081 (abc-retail)  http://localhost:9082 (xyz-admin)
 
 name: jenkins
 
@@ -20,6 +24,7 @@ services:
     secrets:
       - agent_key
       - agent_host_key.pub
+      - deploy_key
     mem_limit: 1536m
     restart: unless-stopped
 
@@ -35,7 +40,25 @@ services:
     secrets:
       - agent_key.pub
       - agent_host_key
+      - known_hosts
     mem_limit: 2g
+    restart: unless-stopped
+
+  docker-host:
+    build: ../ansible/docker-host
+    image: java-cicd/docker-host:local
+    hostname: docker-host
+    # Docker-in-Docker requires privileged mode (lab only; a real Docker host is a VM)
+    privileged: true
+    ports:
+      - "127.0.0.1:9081:9081"
+      - "127.0.0.1:9082:9082"
+    volumes:
+      - docker_host_data:/var/lib/docker
+    secrets:
+      - docker_host_key
+      - deploy_key.pub
+    mem_limit: 1536m
     restart: unless-stopped
 
 secrets:
@@ -47,11 +70,20 @@ secrets:
     file: secrets/agent_host_key
   agent_host_key.pub:
     file: secrets/agent_host_key.pubkey
+  deploy_key:
+    file: secrets/deploy_key
+  deploy_key.pub:
+    file: secrets/deploy_key.pub
+  docker_host_key:
+    file: secrets/docker_host_key
+  known_hosts:
+    file: secrets/known_hosts
 
 volumes:
   jenkins_home:
   agent_workspace:
   maven_cache:
+  docker_host_data:
 
 networks:
   default:

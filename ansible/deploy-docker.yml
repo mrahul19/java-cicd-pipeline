@@ -1,0 +1,101 @@
+# Deploys one service to the Docker host and waits until it is healthy on the new version.
+#
+# Two ways to get the image (the brief asks for "create image and create container"):
+#   image_source=registry  pull the exact image Jenkins built, scanned and pushed (default; build once, deploy anywhere)
+#   image_source=build     copy the WAR + Dockerfile to the host and build the image there
+#
+# Examples (from the ansible/ folder):
+#   ansible-playbook deploy-docker.yml -e app=abc-retail -e version=1.0.4-28bf3f3 -e image_ns=mrahul22
+#   ansible-playbook deploy-docker.yml -e app=xyz-admin  -e version=local-build -e image_source=build
+
+- name: Deploy a service to the Docker host
+  hosts: docker_hosts
+  gather_facts: false
+
+  vars:
+    image_source: registry
+    image_ns: local
+    # Host port per service (the Docker host publishes these to the laptop)
+    service_ports:
+      abc-retail: 9081
+      xyz-admin: 9082
+    service_port: "{{ service_ports[app] }}"
+    image_ref: "{{ image_ns }}/{{ app }}:{{ version }}"
+    repo_root: "{{ playbook_dir }}/.."
+    build_dir: "/opt/deploy/{{ app }}"
+
+  pre_tasks:
+    - name: Check the inputs
+      ansible.builtin.assert:
+        that:
+          - app is defined and app in service_ports
+          - version is defined and version | length > 0
+          - image_source in ['registry', 'build']
+        fail_msg: "Pass -e app=abc-retail|xyz-admin -e version=<tag>, and optionally -e image_source=registry|build"
+        quiet: true
+
+  tasks:
+    - name: Pull the released image from Docker Hub
+      when: image_source == 'registry'
+      community.docker.docker_image_pull:
+        name: "{{ image_ns }}/{{ app }}"
+        tag: "{{ version }}"
+
+    - name: Build the image on the host from the WAR
+      when: image_source == 'build'
+      block:
+        - name: Create the build folder
+          ansible.builtin.file:
+            path: "{{ build_dir }}/target"
+            state: directory
+            mode: "0755"
+
+        - name: Copy the Dockerfile and the WAR
+          ansible.builtin.copy:
+            src: "{{ item.src }}"
+            dest: "{{ build_dir }}/{{ item.dest }}"
+            mode: "0644"
+          loop:
+            - { src: "{{ repo_root }}/apps/{{ app }}/Dockerfile", dest: "Dockerfile" }
+            - { src: "{{ repo_root }}/apps/{{ app }}/target/{{ app }}.war", dest: "target/{{ app }}.war" }
+
+        - name: Build the image (WAR onto Tomcat)
+          community.docker.docker_image_build:
+            name: "{{ image_ns }}/{{ app }}"
+            tag: "{{ version }}"
+            path: "{{ build_dir }}"
+            args:
+              APP_VERSION: "{{ version }}"
+            rebuild: always
+
+    - name: Run the container (replaced only if the image or settings changed)
+      community.docker.docker_container:
+        name: "{{ app }}"
+        image: "{{ image_ref }}"
+        state: started
+        restart_policy: unless-stopped
+        published_ports:
+          - "{{ service_port }}:8080"
+        memory: 512m
+        comparisons:
+          image: strict
+      register: container
+
+    - name: Wait until the new version reports healthy
+      ansible.builtin.uri:
+        url: "http://localhost:{{ service_port }}/health"
+        return_content: true
+      register: health
+      until: >-
+        health.status == 200
+        and health.json is defined
+        and health.json.status == 'UP'
+        and health.json.version == version
+      retries: 30
+      delay: 2
+
+    - name: Report
+      ansible.builtin.debug:
+        msg: >-
+          {{ app }} {{ version }} is live on the Docker host, port {{ service_port }}
+          ({{ 'container replaced' if container.changed else 'already running this version, nothing changed' }}).

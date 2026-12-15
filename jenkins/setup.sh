@@ -20,6 +20,19 @@ fi
 # Jenkins wants "<type> <key>" with no comment or trailing newline
 printf '%s' "$(cut -d' ' -f1,2 secrets/agent_host_key.pub)" > secrets/agent_host_key.pubkey
 
+# Key Ansible uses to log in to the Docker host as "deploy"
+if [[ ! -f secrets/deploy_key ]]; then
+  ssh-keygen -q -t ed25519 -N '' -C 'ansible-deploy' -f secrets/deploy_key
+  echo "Created Ansible deploy key"
+fi
+
+# The Docker host's own SSH host key, pinned in a known_hosts file Ansible checks against
+if [[ ! -f secrets/docker_host_key ]]; then
+  ssh-keygen -q -t ed25519 -N '' -C '' -f secrets/docker_host_key
+  echo "Created Docker host key"
+fi
+echo "docker-host $(cut -d' ' -f1,2 secrets/docker_host_key.pub)" > secrets/known_hosts
+
 if [[ ! -f .env ]]; then
   cp .env.example .env
   password="$(openssl rand -hex 16)"
