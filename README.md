@@ -38,8 +38,8 @@ Built in small steps; each one is committed only when it works.
 | 2 | Dockerfiles: WAR onto Tomcat 9, health checks, non-root, Hadolint-clean, Trivy-scanned | Done |
 | 3 | Jenkins controller + agent, compile / test / package jobs, full pipeline, push to Docker Hub | Done |
 | 4 | Ansible: build image and run container on a separate Docker host over SSH; called from Jenkins | Done |
-| 5 | Kubernetes: pod, deployment and service manifests on a local kind cluster, deployed by Ansible | Next |
-| 6 | Prometheus + node-exporter + Grafana dashboard (CPU total / per core / breakdown, memory, network) | To do |
+| 5 | Kubernetes: pod, deployment and service manifests on a local kind cluster, deployed by Ansible | Done |
+| 6 | Prometheus + node-exporter + Grafana dashboard (CPU total / per core / breakdown, memory, network) | Next |
 | 7 | GitHub Actions mirror, write-up with screenshots per task | To do |
 
 ## The services
@@ -123,6 +123,7 @@ docker compose down
 Jenkins runs in Docker and is defined entirely as code: no setup wizard, no clicking.
 
 ```bash
+k8s/cluster/create-cluster.sh   # once: the Kubernetes cluster (see below); the agent joins its network
 cd jenkins
 ./setup.sh                      # once: SSH keys + .env with a random admin password (both git-ignored)
 docker compose up -d --build    # http://localhost:8080, user admin, password in jenkins/.env
@@ -150,7 +151,7 @@ with the agent's host key checked (no blind trust-on-first-use). The agent has J
 | `<service>/ci-chain` | Runs 1 → 2 → 3 → 4 in order, stopping at the first failure |
 | `java-cicd-pipeline` | The full pipeline from the Jenkinsfile, for one or both services; polls GitHub every 5 minutes |
 
-**Full pipeline** (both services, run of 15 Dec 2026: 166 s from commit to running on the Docker host)
+**Full pipeline** (both services, build #9 on 15 Dec 2026: every stage green, from commit to running on the Docker host and in Kubernetes)
 
 | Stage | Time | What |
 |---|---|---|
@@ -161,7 +162,8 @@ with the agent's host key checked (no blind trust-on-first-use). The agent has J
 | Image scan | 22 s | Trivy: reports HIGH and CRITICAL, **fails the build on any fixable CRITICAL** |
 | Smoke test | 18 s | Runs each new image, waits for `healthy`, checks `/health` reports this exact version |
 | Push | 29 s | To Docker Hub, only when `DOCKERHUB_USER` is set in `jenkins/.env` |
-| Deploy (Ansible) | 40 s | Ansible deploys that exact version to the Docker host and waits until it is healthy |
+| Deploy to Docker host | 40 s | Ansible deploys that exact version to the Docker host and waits until it is healthy |
+| Deploy to Kubernetes | 71 s | Ansible rolls it out to the cluster (2 replicas each) and runs an in-cluster smoke-test pod |
 
 Published images: [`mrahul22/abc-retail`](https://hub.docker.com/r/mrahul22/abc-retail) and
 [`mrahul22/xyz-admin`](https://hub.docker.com/r/mrahul22/xyz-admin) (each tagged with the version and `latest`).
@@ -198,6 +200,45 @@ ansible-playbook deploy-docker.yml --private-key <deploy key> -e app=abc-retail 
 Jenkins passes the SSH key from its credential store (`docker-host-ssh`), so it never sits in the workspace.
 On real infrastructure only [`inventory/lab.ini`](ansible/inventory/lab.ini) changes, to point at the real host.
 
+## Kubernetes
+
+A local cluster in Docker ([kind](https://kind.sigs.k8s.io/)): one control-plane node and one worker, Kubernetes 1.37.
+
+```bash
+k8s/cluster/create-cluster.sh     # cluster + namespace + Jenkins' kubeconfig (git-ignored)
+cd jenkins && docker compose up -d # (re)start the lab so the agent joins the cluster's network
+#   ABC retail  http://localhost:30081
+#   XYZ admin   http://localhost:30082
+```
+
+**Manifests** (the brief's pod, service and deployment files), per service in `k8s/<service>/`:
+
+| File | What |
+|---|---|
+| [`deployment.yaml`](k8s/abc-retail/deployment.yaml) | 2 replicas; rolling update with `maxUnavailable: 0` (zero downtime); startup, readiness and liveness probes on `/health`; CPU/memory requests and limits; non-root, no Linux capabilities, seccomp |
+| [`service.yaml`](k8s/abc-retail/service.yaml) | Load-balances across the pods; NodePort 30081 / 30082 |
+| [`pod.yaml`](k8s/abc-retail/pod.yaml) | Smoke-test pod: calls the Service through cluster DNS and checks the expected version is live |
+
+They work as-is with `kubectl apply -f k8s/abc-retail/` (image `:latest`).
+
+**Deploying with Ansible.** [`ansible/deploy-k8s.yml`](ansible/deploy-k8s.yml) applies the Service and the Deployment with
+the image pinned to the release being shipped, waits for the rollout, then runs the smoke-test pod.
+**If the pod fails, the deploy fails**, even though the rollout itself succeeded. Tested on purpose: deploying `:latest`
+while expecting version `latest` fails with "rolled out but failed its in-cluster smoke test".
+Every rollout is recorded with its version (`kubectl rollout history deploy/abc-retail -n java-cicd`).
+
+**Least privilege.** Jenkins doesn't hold cluster-admin. [`namespace-and-rbac.yaml`](k8s/cluster/namespace-and-rbac.yaml)
+creates a `deployer` service account that can manage deployments, services and pods **in the `java-cicd` namespace only**:
+no secrets, no other namespaces, no nodes, no RBAC. The namespace enforces the `restricted`
+[Pod Security Standard](https://kubernetes.io/docs/concepts/security/pod-security-standards/), so a pod running as root is rejected.
+
+**Lab notes**
+- kind keeps app pods off the control-plane node, so both replicas run on the one worker. The
+  `topologySpreadConstraints` in the Deployment spread them as soon as a second worker exists.
+- Docker Desktop on an older WSL2 kernel (5.15) runs cgroup v1, which Kubernetes 1.35+ refuses by default.
+  [`kind-cluster.yaml`](k8s/cluster/kind-cluster.yaml) sets `failCgroupV1: false` so the lab still runs; the lasting fix is
+  cgroup v2 in WSL (`kernelCommandLine = cgroup_no_v1=all` in `%UserProfile%\.wslconfig`).
+
 ## Repository layout
 
 ```
@@ -206,12 +247,13 @@ apps/xyz-admin/       Project 2 service (Maven WAR module + Dockerfile)
 docker-compose.yml    run both containers locally
 Jenkinsfile           full delivery pipeline
 jenkins/              lab compose (controller, agent, Docker host), Configuration as Code, Job DSL, setup script
-ansible/              deploy playbook, inventory, and the Docker host image
+ansible/              deploy playbooks (Docker host, Kubernetes), inventory, and the Docker host image
+k8s/                  kind cluster, namespace + RBAC, per-service deployment / service / smoke-test pod
 pom.xml               parent build: shared versions, test and coverage settings
 mvnw, mvnw.cmd        Maven wrapper
 ```
 
-More folders (`k8s/`, `monitoring/`, `docs/`) arrive with the steps above.
+More folders (`monitoring/`, `docs/`) arrive with the steps above.
 
 ## Tech
 
