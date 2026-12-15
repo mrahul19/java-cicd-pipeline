@@ -134,7 +134,7 @@ services.each { app, title ->
 
 pipelineJob('java-cicd-pipeline') {
     displayName('java-cicd-pipeline (full delivery)')
-    description('Full pipeline from the repo Jenkinsfile: compile, test, package, Docker image, scan, smoke test, push.')
+    description('Full pipeline from the repo Jenkinsfile: compile, test, package, Docker image, scan, smoke test, push, then Ansible deploys to the Docker host and to Kubernetes.')
     logRotator { numToKeep(25) }
     parameters {
         choiceParam('APP', ['all', 'abc-retail', 'xyz-admin'], 'Which service(s) to build')

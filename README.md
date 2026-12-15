@@ -1,8 +1,16 @@
 # Java CI/CD pipeline: Jenkins → Docker → Ansible → Kubernetes → Prometheus/Grafana
 
-An end-to-end delivery pipeline for two Java web services, built from two DevOps capstone briefs
-and rebuilt to production habits: tested code, reproducible builds, no secrets in the repo,
-and every step scripted.
+[![CI](https://github.com/mrahul19/java-cicd-pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/mrahul19/java-cicd-pipeline/actions/workflows/ci.yml)
+[![Docker Hub](https://img.shields.io/badge/Docker%20Hub-mrahul22-2496ED?logo=docker&logoColor=white)](https://hub.docker.com/r/mrahul22/abc-retail)
+
+An end-to-end delivery pipeline for two Java web services, from `git push` to running on a Docker host
+and in Kubernetes, monitored by Prometheus and Grafana. Built from two DevOps capstone briefs and rebuilt to
+production habits: tested code, everything as code, least privilege, no secrets in git, and every claim verified
+(including by breaking things on purpose).
+
+**[Solution document with screenshots for every task →](docs/SOLUTION.md)**
+
+![Pipeline: every stage green, from compile to Kubernetes](docs/screenshots/06-jenkins-pipeline-graph.png)
 
 | Service | Brief | What it does |
 |---|---|---|
@@ -11,18 +19,32 @@ and every step scripted.
 
 Both services share one pipeline, one set of Ansible playbooks and one monitoring stack.
 
-## Target architecture
+## What it demonstrates
+
+- **CI/CD:** Jenkins controller + SSH build agent (controller runs no builds), fully defined as code (Configuration as Code + Job DSL);
+  an 11-stage pipeline from commit to Kubernetes; GitHub Actions on every push.
+- **Quality gates:** 62 unit tests with an 80% coverage gate; Hadolint; Trivy fails the build on fixable critical CVEs;
+  every image is smoke-tested before it is pushed; every deploy is verified before it counts.
+- **Containers:** small, pinned, non-root Tomcat images with health checks, published to Docker Hub with traceable version tags.
+- **Configuration management:** idempotent Ansible playbooks deploying over SSH (pinned host key) and to Kubernetes.
+- **Kubernetes:** zero-downtime rolling updates, probes, resource limits, restricted Pod Security, a least-privilege deploy account,
+  and an in-cluster smoke test that fails the deploy.
+- **Observability:** node-exporter, blackbox probes, 7 alert rules and a provisioned Grafana dashboard; an outage test fired the alert in 86 s.
+- **Security hygiene:** secrets only in git-ignored files and Jenkins credentials, gitleaks before every commit, build logs checked for leaks.
+
+## Architecture
 
 ```mermaid
 flowchart LR
     dev[Developer] -->|git push| gh[GitHub]
-    gh -->|webhook| jc[Jenkins controller]
-    jc -->|runs jobs on| ja[Jenkins agent]
+    gh -->|every push| gha[GitHub Actions: build, test, scan, lint]
+    gh -->|polled every 5 min| jc[Jenkins controller]
+    jc -->|SSH| ja[Jenkins agent]
     ja -->|compile / test / package| war[(WAR + test and coverage reports)]
-    ja -->|docker build + push| hub[(Docker Hub)]
+    ja -->|build, scan, smoke test, push| hub[(Docker Hub)]
     ja -->|ansible-playbook| ans[Ansible]
-    ans -->|run container| dh[Docker host: Tomcat 9]
-    ans -->|deployment + service| k8s[Kubernetes cluster]
+    ans -->|SSH: pull + run container| dh[Docker host: Tomcat 9]
+    ans -->|deployment + service + smoke-test pod| k8s[Kubernetes cluster]
     hub -.->|image pull| dh
     hub -.->|image pull| k8s
     ne[node-exporter: host CPU, memory, network] --> prom[Prometheus + alert rules] --> graf[Grafana dashboard]
@@ -31,19 +53,27 @@ flowchart LR
     bb --> prom
 ```
 
-## Progress
+## Run it
 
-Built in small steps; each one is committed only when it works.
+Everything runs on one laptop with Docker Desktop (about 5 GB of Docker memory), no cloud account needed.
+Needs Docker, Java 17, [kind](https://kind.sigs.k8s.io/) and kubectl; scripts are Bash (Git Bash or WSL on Windows).
 
-| Step | What | Status |
-|---|---|---|
-| 1 | Both apps rebuilt: Servlet 4 on Tomcat 9, JUnit 5 + Mockito tests, JaCoCo coverage gate, Maven wrapper | Done |
-| 2 | Dockerfiles: WAR onto Tomcat 9, health checks, non-root, Hadolint-clean, Trivy-scanned | Done |
-| 3 | Jenkins controller + agent, compile / test / package jobs, full pipeline, push to Docker Hub | Done |
-| 4 | Ansible: build image and run container on a separate Docker host over SSH; called from Jenkins | Done |
-| 5 | Kubernetes: pod, deployment and service manifests on a local kind cluster, deployed by Ansible | Done |
-| 6 | Prometheus + node-exporter + Grafana dashboard (CPU total / per core / breakdown, memory, network) | Done |
-| 7 | GitHub Actions mirror, write-up with screenshots per task | Next |
+```bash
+./mvnw verify                                   # build and test both services
+k8s/cluster/create-cluster.sh                   # Kubernetes cluster + Jenkins' least-privilege kubeconfig
+(cd jenkins && ./setup.sh && docker compose up -d --build)       # Jenkins, build agent, Docker host
+(cd monitoring && ./setup.sh && docker compose up -d)           # Prometheus, Grafana
+```
+
+| What | Where |
+|---|---|
+| Jenkins | http://localhost:8080 (user `admin`, password in `jenkins/.env`); run `java-cicd-pipeline` |
+| Apps on the Docker host | http://localhost:9081 (abc-retail), http://localhost:9082 (xyz-admin) |
+| Apps in Kubernetes | http://localhost:30081, http://localhost:30082 |
+| Grafana / Prometheus | http://localhost:3001 / http://localhost:9091 |
+
+To push images, put your Docker Hub user and a read/write token in `jenkins/.env`; without them, images stay local
+and Ansible builds them on the Docker host instead.
 
 ## The services
 
@@ -291,16 +321,25 @@ jenkins/              lab compose (controller, agent, Docker host), Configuratio
 ansible/              deploy playbooks (Docker host, Kubernetes), inventory, and the Docker host image
 k8s/                  kind cluster, namespace + RBAC, per-service deployment / service / smoke-test pod
 monitoring/           Prometheus (config, alert rules), node-exporter, blackbox, Grafana (provisioning, dashboard)
+.github/workflows/    GitHub Actions CI
+docs/                 solution document and screenshots
 pom.xml               parent build: shared versions, test and coverage settings
 mvnw, mvnw.cmd        Maven wrapper
 ```
 
-`docs/` (write-up with screenshots) arrives with step 7.
+## How it was built
+
+In seven steps, each committed only once it worked (see the commit history): the apps and tests; Dockerfiles; Jenkins
+controller, agent, jobs and pipeline; Ansible to a Docker host; Kubernetes; monitoring; then CI and this write-up.
+The problems hit along the way, and their fixes, are in [the solution document](docs/SOLUTION.md#problems-solved-along-the-way).
 
 ## Tech
 
-Java 17 · Servlet 4.0 · Tomcat 9 · Maven · JUnit 5 · Mockito · JaCoCo, then Jenkins · Docker · Docker Hub · Ansible · Kubernetes · Prometheus · Grafana · GitHub Actions.
+Java 17 · Servlet 4.0 · Tomcat 9 · Maven · JUnit 5 · Mockito · JaCoCo · Jenkins (Configuration as Code, Job DSL) · Docker ·
+Docker Hub · Trivy · Hadolint · Ansible · Kubernetes (kind) · Prometheus (alerting rules) · blackbox exporter ·
+node-exporter · Grafana · GitHub Actions.
 
 ## Cost
 
-Everything runs on a laptop with Docker Desktop and a local kind cluster: no cloud bill.
+Everything runs on a laptop with Docker Desktop and a local kind cluster: no cloud bill. On AWS, as in the briefs, only the
+inventory, the kubeconfig and the Docker host change.
