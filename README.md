@@ -36,8 +36,8 @@ Built in small steps; each one is committed only when it works.
 |---|---|---|
 | 1 | Both apps rebuilt: Servlet 4 on Tomcat 9, JUnit 5 + Mockito tests, JaCoCo coverage gate, Maven wrapper | Done |
 | 2 | Dockerfiles: WAR onto Tomcat 9, health checks, non-root, Hadolint-clean, Trivy-scanned | Done |
-| 3 | Jenkins controller + agent, compile / test / package jobs, full pipeline, push to Docker Hub | Next |
-| 4 | Ansible: build image and run container on the Docker host; deploy to Kubernetes; called from Jenkins | To do |
+| 3 | Jenkins controller + agent, compile / test / package jobs, full pipeline, push to Docker Hub | Done (push: awaiting Docker Hub token) |
+| 4 | Ansible: build image and run container on the Docker host; deploy to Kubernetes; called from Jenkins | Next |
 | 5 | Kubernetes: pod, deployment and service manifests on a local kind cluster | To do |
 | 6 | Prometheus + node-exporter + Grafana dashboard (CPU total / per core / breakdown, memory, network) | To do |
 | 7 | GitHub Actions mirror, write-up with screenshots per task | To do |
@@ -118,17 +118,68 @@ docker compose down
 | Traceable | OCI labels, and the image tag passed in as `APP_VERSION`, shown in `/health` and the page footer |
 | Checked | [Hadolint](https://github.com/hadolint/hadolint): no warnings. [Trivy](https://github.com/aquasecurity/trivy) (15 Dec 2026): 0 high or critical vulnerabilities, none in Java libraries |
 
+## Jenkins (CI)
+
+Jenkins runs in Docker and is defined entirely as code: no setup wizard, no clicking.
+
+```bash
+cd jenkins
+./setup.sh                      # once: SSH keys + .env with a random admin password (both git-ignored)
+docker compose up -d --build    # http://localhost:8080, user admin, password in jenkins/.env
+```
+
+**Controller and agent (the brief's master/slave).** The controller has **0 executors**: it only schedules.
+Every build runs on `build-agent`, a separate container the controller starts over **SSH**,
+with the agent's host key checked (no blind trust-on-first-use). The agent has JDK 21, git and the Docker CLI.
+
+| File | Defines |
+|---|---|
+| [`jenkins/casc/jenkins.yaml`](jenkins/casc/jenkins.yaml) | Configuration as Code: security, the agent node, credentials |
+| [`jenkins/casc/jobs.groovy`](jenkins/casc/jobs.groovy) | Job DSL: every job below |
+| [`Jenkinsfile`](Jenkinsfile) | The full delivery pipeline |
+| [`jenkins/controller/plugins.txt`](jenkins/controller/plugins.txt) | Plugins baked into the controller image |
+
+**Jobs**
+
+| Job | Does |
+|---|---|
+| `<service>/1-compile` | `mvnw compile` |
+| `<service>/2-test` | Unit tests, JUnit results, coverage gate (fails under 80%) |
+| `<service>/3-package` | WAR, then the Docker image with the WAR on Tomcat |
+| `<service>/ci-chain` | Runs 1 → 2 → 3 in order, stopping at the first failure |
+| `java-cicd-pipeline` | The full pipeline from the Jenkinsfile, for one or both services; polls GitHub every 5 minutes |
+
+**Full pipeline** (both services, first run on 15 Dec 2026: 107 s)
+
+| Stage | Time | What |
+|---|---|---|
+| Compile | 5 s | `mvnw clean compile` |
+| Test | 26 s | 62 tests; JUnit trend and JaCoCo coverage published; build fails if coverage < 80% |
+| Package | 5 s | WARs archived and fingerprinted |
+| Docker image | 11 s | Tagged `1.0.<build>-<git sha>` and `latest` |
+| Image scan | 28 s | Trivy: reports HIGH and CRITICAL, **fails the build on any fixable CRITICAL** |
+| Smoke test | 17 s | Runs each new image, waits for `healthy`, checks `/health` reports this exact version |
+| Push | | To Docker Hub, only when `DOCKERHUB_USER` is set in `jenkins/.env` |
+
+The token never appears in logs: it's bound from Jenkins credentials and piped to `docker login --password-stdin`.
+GitHub can't reach a laptop, so the pipeline polls instead of using a webhook; on a public server, a webhook replaces polling.
+
+> The agent uses the host's Docker engine through its socket. That is effectively root on the Docker host:
+> fine for a single-user local lab, but a shared server would use rootless Docker, Kaniko or a dedicated build VM instead.
+
 ## Repository layout
 
 ```
 apps/abc-retail/      Project 1 service (Maven WAR module + Dockerfile)
 apps/xyz-admin/       Project 2 service (Maven WAR module + Dockerfile)
 docker-compose.yml    run both containers locally
+Jenkinsfile           full delivery pipeline
+jenkins/              controller + agent images, Configuration as Code, Job DSL, setup script
 pom.xml               parent build: shared versions, test and coverage settings
 mvnw, mvnw.cmd        Maven wrapper
 ```
 
-More folders (`jenkins/`, `ansible/`, `k8s/`, `monitoring/`, `docs/`) arrive with the steps above.
+More folders (`ansible/`, `k8s/`, `monitoring/`, `docs/`) arrive with the steps above.
 
 ## Tech
 
