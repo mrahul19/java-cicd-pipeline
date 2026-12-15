@@ -1,0 +1,75 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    lab: java-cicd
+
+rule_files:
+  - alerts.yml
+
+scrape_configs:
+  # The machine: CPU, memory, network, disk (node-exporter on the host network)
+  - job_name: node
+    static_configs:
+      - targets: ["172.30.0.1:9101"]
+        labels:
+          instance: lab-host
+
+  # The deployed apps, probed over HTTP on /health from outside
+  - job_name: app-health
+    metrics_path: /probe
+    params:
+      module: [health_up]
+    static_configs:
+      - targets:
+          - http://docker-host:9081/health
+          - http://docker-host:9082/health
+        labels:
+          platform: docker-host
+      - targets:
+          - http://java-cicd-control-plane:30081/health
+          - http://java-cicd-control-plane:30082/health
+        labels:
+          platform: kubernetes
+    relabel_configs:
+      # Send the URL to the prober as ?target=, keep it as the instance label
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - source_labels: [__param_target]
+        regex: ".*:(9081|30081)/.*"
+        replacement: abc-retail
+        target_label: service
+      - source_labels: [__param_target]
+        regex: ".*:(9082|30082)/.*"
+        replacement: xyz-admin
+        target_label: service
+      - target_label: __address__
+        replacement: blackbox:9115
+
+  # Jenkins itself: is the login page up?
+  - job_name: jenkins-health
+    metrics_path: /probe
+    params:
+      module: [http_2xx]
+    static_configs:
+      - targets: [http://controller:8080/login]
+        labels:
+          service: jenkins
+          platform: docker-host
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox:9115
+
+  # The monitoring stack watches itself too
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+  - job_name: blackbox
+    static_configs:
+      - targets: ["blackbox:9115"]

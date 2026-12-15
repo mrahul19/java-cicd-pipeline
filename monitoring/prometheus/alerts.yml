@@ -1,0 +1,65 @@
+# Alert rules. Visible under Prometheus > Alerts (no notification channel in the lab).
+groups:
+  - name: services
+    rules:
+      - alert: ServiceDown
+        expr: probe_success{job="app-health"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.service }} on {{ $labels.platform }} is down"
+          description: "{{ $labels.instance }} has failed its health probe for over a minute."
+
+      - alert: ServiceSlow
+        expr: probe_duration_seconds{job="app-health"} > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }} on {{ $labels.platform }} answers slowly"
+          description: "/health has taken over 1 s for 5 minutes ({{ $value | humanizeDuration }})."
+
+      - alert: JenkinsDown
+        expr: probe_success{job="jenkins-health"} == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: Jenkins is not answering
+          description: "The Jenkins login page has failed for over 2 minutes."
+
+  - name: node
+    rules:
+      - alert: HostHighCpu
+        expr: 100 * (1 - avg(rate(node_cpu_seconds_total{mode="idle"}[5m]))) > 85
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Host CPU above 85% for 10 minutes ({{ $value | printf \"%.0f\" }}%)"
+
+      - alert: HostLowMemory
+        expr: 100 * node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Host has under 10% memory available ({{ $value | printf \"%.0f\" }}%)"
+
+      # Docker's data disk: "/" on a normal Linux host, /mnt/docker-desktop-disk on Docker Desktop
+      - alert: HostDiskFilling
+        expr: 100 * node_filesystem_avail_bytes{mountpoint=~"/|/mnt/docker-desktop-disk",fstype!~"tmpfs|overlay"} / node_filesystem_size_bytes{mountpoint=~"/|/mnt/docker-desktop-disk",fstype!~"tmpfs|overlay"} < 15
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Root disk has under 15% free ({{ $value | printf \"%.0f\" }}%)"
+
+      - alert: NodeExporterDown
+        expr: up{job="node"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: Host metrics are missing (node-exporter is not scraped)

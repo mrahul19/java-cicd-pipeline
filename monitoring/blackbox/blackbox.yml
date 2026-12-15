@@ -1,0 +1,17 @@
+modules:
+  # Any 2xx response
+  http_2xx:
+    prober: http
+    timeout: 5s
+    http:
+      preferred_ip_protocol: ip4
+
+  # The app's /health must answer 200 AND say it is UP
+  health_up:
+    prober: http
+    timeout: 5s
+    http:
+      preferred_ip_protocol: ip4
+      valid_status_codes: [200]
+      fail_if_body_not_matches_regexp:
+        - '"status":"UP"'

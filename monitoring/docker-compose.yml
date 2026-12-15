@@ -1,0 +1,94 @@
+# Monitoring for the lab: Prometheus + node-exporter + blackbox probes + Grafana, all provisioned as code.
+#
+#   cd monitoring
+#   ./setup.sh                     # once: .env with a random Grafana admin password (git-ignored)
+#   docker compose up -d
+#   Grafana     http://localhost:3001   (dashboard "Java CI/CD: node and services"; anonymous read-only, admin for edits)
+#   Prometheus  http://localhost:9091   (Status > Targets, Alerts)
+#
+# Start the Jenkins lab and the kind cluster first: the prober joins their networks.
+
+name: monitoring
+
+services:
+  prometheus:
+    image: prom/prometheus:v3.15.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+      - --web.enable-lifecycle
+    ports:
+      - "127.0.0.1:9091:9090"
+    volumes:
+      - ./prometheus:/etc/prometheus:ro
+      - prometheus_data:/prometheus
+    networks: [monitoring]
+    mem_limit: 512m
+    restart: unless-stopped
+
+  # Metrics of the machine everything runs on (the Docker Desktop VM; an EC2 instance in the brief).
+  # Host network and host PID, so it sees the machine's real CPUs, memory and network interfaces,
+  # not just its own container's.
+  node-exporter:
+    image: prom/node-exporter:v1.13.1
+    command:
+      - --path.rootfs=/host
+      - --web.listen-address=:9101
+      # Skip per-container virtual interfaces; keep the machine's own
+      - --collector.netdev.device-exclude=^(veth.*|lo)$
+    network_mode: host
+    pid: host
+    volumes:
+      - /:/host:ro
+    mem_limit: 128m
+    restart: unless-stopped
+
+  # Probes the deployed apps over HTTP, from outside, like a user would
+  blackbox:
+    image: prom/blackbox-exporter:v0.29.1
+    command: [--config.file=/etc/blackbox/blackbox.yml]
+    volumes:
+      - ./blackbox:/etc/blackbox:ro
+    networks: [monitoring, cicd-jenkins, kind]
+    mem_limit: 64m
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:13.2.6
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?run ./setup.sh first}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      # Read-only dashboards without logging in (bound to 127.0.0.1, so local only)
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/java-cicd-node-and-services.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    ports:
+      - "127.0.0.1:3001:3000"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    networks: [monitoring]
+    # Grafana 13 runs data-source plugins as separate processes: 256m crashed them, 512m ran at ~90%
+    mem_limit: 768m
+    restart: unless-stopped
+
+volumes:
+  prometheus_data:
+  grafana_data:
+
+networks:
+  monitoring:
+    name: cicd-monitoring
+    ipam:
+      config:
+        # Fixed gateway: from this network, 172.30.0.1 is the machine itself, where node-exporter listens
+        - subnet: 172.30.0.0/24
+          gateway: 172.30.0.1
+  cicd-jenkins:
+    external: true
+  kind:
+    external: true
