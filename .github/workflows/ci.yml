@@ -1,0 +1,121 @@
+# Cloud mirror of the Jenkins pipeline's build-and-verify half, so every push is checked
+# even when the local Jenkins lab is switched off. Deploys stay in Jenkins (they need the lab).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TRIVY_IMAGE: aquasec/trivy:0.77.0
+
+jobs:
+  build-test:
+    name: Build and test (both services)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+      - name: Compile, test, 80% coverage gate, package
+        run: ./mvnw -B -ntp verify
+      - name: Test and coverage reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-and-coverage-reports
+          path: |
+            apps/*/target/surefire-reports/
+            apps/*/target/site/jacoco/
+          if-no-files-found: ignore
+      - name: WAR files
+        uses: actions/upload-artifact@v7
+        with:
+          name: wars
+          path: apps/*/target/*.war
+
+  image:
+    name: Image ${{ matrix.app }}
+    needs: build-test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [abc-retail, xyz-admin]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: wars
+          path: apps
+      - name: Lint the Dockerfile (Hadolint)
+        run: docker run --rm -i hadolint/hadolint:v2.12.0 hadolint - < apps/${{ matrix.app }}/Dockerfile
+      - name: Build the image
+        run: |
+          docker build --build-arg APP_VERSION=ci-${GITHUB_SHA::7} \
+            -t ${{ matrix.app }}:ci apps/${{ matrix.app }}
+      - name: Scan the image (Trivy; fail on fixable CRITICAL)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" image --quiet \
+            --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed ${{ matrix.app }}:ci
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" image --quiet \
+            --scanners vuln --severity CRITICAL --ignore-unfixed --exit-code 1 ${{ matrix.app }}:ci
+      - name: Smoke test the running container
+        run: |
+          docker run -d --name smoke -p 8080:8080 ${{ matrix.app }}:ci
+          for i in $(seq 1 30); do
+            status=$(docker inspect -f '{{.State.Health.Status}}' smoke)
+            [ "$status" = healthy ] && break
+            sleep 2
+          done
+          echo "container is $status"; [ "$status" = healthy ]
+          curl -fsS http://localhost:8080/health | tee /dev/stderr | grep -q "\"version\":\"ci-${GITHUB_SHA::7}\""
+          curl -fsS -o /dev/null http://localhost:8080/
+
+  config:
+    name: Validate infrastructure code
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Kubernetes manifests (kubeconform, strict, against the Kubernetes schema)
+        run: |
+          docker run --rm -v "$PWD/k8s:/k8s:ro" ghcr.io/yannh/kubeconform:v0.8.0 \
+            -strict -summary -ignore-filename-pattern 'kind-cluster' /k8s
+      - name: Prometheus config and alert rules (promtool)
+        run: |
+          docker run --rm -v "$PWD/monitoring/prometheus:/p:ro" --entrypoint promtool \
+            prom/prometheus:v3.15.1 check config /p/prometheus.yml
+      - name: Grafana dashboard is up to date with its generator
+        run: |
+          python3 monitoring/grafana/build_dashboard.py /tmp/dashboard.json
+          diff -u monitoring/grafana/dashboards/java-cicd-node-and-services.json /tmp/dashboard.json
+      - name: Ansible playbooks (syntax check)
+        run: |
+          python3 -m venv /tmp/ansible && . /tmp/ansible/bin/activate
+          pip install --quiet "ansible-core==2.19.*"
+          ansible-galaxy collection install --quiet community.docker:==5.4.2 kubernetes.core:==7.0.0
+          cd ansible
+          ansible-playbook deploy-docker.yml --syntax-check
+          ansible-playbook deploy-k8s.yml --syntax-check
+      - name: Dockerfiles for the lab (Hadolint)
+        run: |
+          for f in jenkins/controller/Dockerfile jenkins/agent/Dockerfile ansible/docker-host/Dockerfile; do
+            echo "== $f"; docker run --rm -i hadolint/hadolint:v2.12.0 hadolint - < "$f"
+          done
+      - name: Shell scripts (ShellCheck)
+        run: shellcheck jenkins/setup.sh jenkins/agent/entrypoint.sh ansible/docker-host/entrypoint.sh k8s/cluster/create-cluster.sh monitoring/setup.sh

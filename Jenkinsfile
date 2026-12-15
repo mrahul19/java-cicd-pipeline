@@ -23,7 +23,7 @@ pipeline {
     }
 
     environment {
-        TRIVY_IMAGE = 'aquasec/trivy:0.58.1'
+        TRIVY_IMAGE = 'aquasec/trivy:0.77.0'
         SMOKE_NETWORK = 'cicd-jenkins'
     }
 
