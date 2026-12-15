@@ -1,0 +1,33 @@
+# Run both services locally, the same way the pipeline packages them.
+#
+#   ./mvnw verify                  # build the WARs first
+#   docker compose up -d --build
+#   open http://localhost:8081  (ABC retail)   http://localhost:8082  (XYZ admin)
+#   docker compose down
+#
+# Ports are bound to 127.0.0.1 only, so nothing is exposed to the network.
+
+name: java-cicd
+
+services:
+  abc-retail:
+    build:
+      context: apps/abc-retail
+      args:
+        APP_VERSION: ${APP_VERSION:-local}
+    image: abc-retail:${APP_VERSION:-local}
+    ports:
+      - "127.0.0.1:8081:8080"
+    mem_limit: 512m
+    restart: unless-stopped
+
+  xyz-admin:
+    build:
+      context: apps/xyz-admin
+      args:
+        APP_VERSION: ${APP_VERSION:-local}
+    image: xyz-admin:${APP_VERSION:-local}
+    ports:
+      - "127.0.0.1:8082:8080"
+    mem_limit: 512m
+    restart: unless-stopped

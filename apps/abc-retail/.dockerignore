@@ -1,0 +1,3 @@
+# Only the built WAR goes into the image build context
+*
+!target/abc-retail.war

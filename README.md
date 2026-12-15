@@ -35,8 +35,8 @@ Built in small steps; each one is committed only when it works.
 | Step | What | Status |
 |---|---|---|
 | 1 | Both apps rebuilt: Servlet 4 on Tomcat 9, JUnit 5 + Mockito tests, JaCoCo coverage gate, Maven wrapper | Done |
-| 2 | Dockerfiles: WAR onto Tomcat 9, health checks, non-root | Next |
-| 3 | Jenkins controller + agent, compile / test / package jobs, full pipeline, push to Docker Hub | To do |
+| 2 | Dockerfiles: WAR onto Tomcat 9, health checks, non-root, Hadolint-clean, Trivy-scanned | Done |
+| 3 | Jenkins controller + agent, compile / test / package jobs, full pipeline, push to Docker Hub | Next |
 | 4 | Ansible: build image and run container on the Docker host; deploy to Kubernetes; called from Jenkins | To do |
 | 5 | Kubernetes: pod, deployment and service manifests on a local kind cluster | To do |
 | 6 | Prometheus + node-exporter + Grafana dashboard (CPU total / per core / breakdown, memory, network) | To do |
@@ -92,14 +92,38 @@ Needs Java 17. The Maven wrapper downloads Maven itself.
 Outputs: `apps/<app>/target/<app>.war`, test reports in `target/surefire-reports/`,
 coverage report in `target/site/jacoco/index.html`.
 
-To try a WAR without Docker, copy it into a Tomcat 9 `webapps/` folder and open
-`http://localhost:8080/abc-retail/` or `http://localhost:8080/xyz-admin/`.
+## Run in Docker
+
+Each app has a [Dockerfile](apps/abc-retail/Dockerfile) that copies the WAR built by Maven onto Tomcat 9,
+the brief's "move the war file to the Tomcat server" step:
+
+```bash
+./mvnw verify
+docker compose up -d --build
+#   ABC retail  http://localhost:8081
+#   XYZ admin   http://localhost:8082
+docker compose down
+```
+
+**Container hardening**
+
+| What | How |
+|---|---|
+| Small, pinned base | `tomcat:9.0.125-jre17-temurin-noble`: a JRE, not a JDK, so no compiler ships to production (128 MB) |
+| Not root | Runs as UID 10001, which owns only `logs`, `temp`, `work` and `webapps` |
+| No shutdown port | Tomcat's port 8005 is disabled, so nothing can stop Tomcat by sending a string to it |
+| Self-checking | `HEALTHCHECK` calls `/health`; containers report `healthy` about 9 s after start |
+| Memory-aware JVM | `-XX:MaxRAMPercentage=75` sizes the heap from the container's memory limit |
+| Minimal build context | `.dockerignore` sends only the WAR to the Docker daemon |
+| Traceable | OCI labels, and the image tag passed in as `APP_VERSION`, shown in `/health` and the page footer |
+| Checked | [Hadolint](https://github.com/hadolint/hadolint): no warnings. [Trivy](https://github.com/aquasecurity/trivy) (15 Dec 2026): 0 high or critical vulnerabilities, none in Java libraries |
 
 ## Repository layout
 
 ```
-apps/abc-retail/      Project 1 service (Maven WAR module)
-apps/xyz-admin/       Project 2 service (Maven WAR module)
+apps/abc-retail/      Project 1 service (Maven WAR module + Dockerfile)
+apps/xyz-admin/       Project 2 service (Maven WAR module + Dockerfile)
+docker-compose.yml    run both containers locally
 pom.xml               parent build: shared versions, test and coverage settings
 mvnw, mvnw.cmd        Maven wrapper
 ```
