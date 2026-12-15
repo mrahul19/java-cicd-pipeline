@@ -36,7 +36,7 @@ Built in small steps; each one is committed only when it works.
 |---|---|---|
 | 1 | Both apps rebuilt: Servlet 4 on Tomcat 9, JUnit 5 + Mockito tests, JaCoCo coverage gate, Maven wrapper | Done |
 | 2 | Dockerfiles: WAR onto Tomcat 9, health checks, non-root, Hadolint-clean, Trivy-scanned | Done |
-| 3 | Jenkins controller + agent, compile / test / package jobs, full pipeline, push to Docker Hub | Done (push: awaiting Docker Hub token) |
+| 3 | Jenkins controller + agent, compile / test / package jobs, full pipeline, push to Docker Hub | Done |
 | 4 | Ansible: build image and run container on the Docker host; deploy to Kubernetes; called from Jenkins | Next |
 | 5 | Kubernetes: pod, deployment and service manifests on a local kind cluster | To do |
 | 6 | Prometheus + node-exporter + Grafana dashboard (CPU total / per core / breakdown, memory, network) | To do |
@@ -149,17 +149,20 @@ with the agent's host key checked (no blind trust-on-first-use). The agent has J
 | `<service>/ci-chain` | Runs 1 → 2 → 3 in order, stopping at the first failure |
 | `java-cicd-pipeline` | The full pipeline from the Jenkinsfile, for one or both services; polls GitHub every 5 minutes |
 
-**Full pipeline** (both services, first run on 15 Dec 2026: 107 s)
+**Full pipeline** (both services, run of 15 Dec 2026: 159 s including the push)
 
 | Stage | Time | What |
 |---|---|---|
-| Compile | 5 s | `mvnw clean compile` |
-| Test | 26 s | 62 tests; JUnit trend and JaCoCo coverage published; build fails if coverage < 80% |
+| Compile | 4 s | `mvnw clean compile` |
+| Test | 33 s | 62 tests; JUnit trend and JaCoCo coverage published; build fails if coverage < 80% |
 | Package | 5 s | WARs archived and fingerprinted |
-| Docker image | 11 s | Tagged `1.0.<build>-<git sha>` and `latest` |
-| Image scan | 28 s | Trivy: reports HIGH and CRITICAL, **fails the build on any fixable CRITICAL** |
-| Smoke test | 17 s | Runs each new image, waits for `healthy`, checks `/health` reports this exact version |
-| Push | | To Docker Hub, only when `DOCKERHUB_USER` is set in `jenkins/.env` |
+| Docker image | 14 s | Tagged `1.0.<build>-<git sha>` and `latest` |
+| Image scan | 37 s | Trivy: reports HIGH and CRITICAL, **fails the build on any fixable CRITICAL** |
+| Smoke test | 19 s | Runs each new image, waits for `healthy`, checks `/health` reports this exact version |
+| Push | 28 s | To Docker Hub, only when `DOCKERHUB_USER` is set in `jenkins/.env` |
+
+Published images: [`mrahul22/abc-retail`](https://hub.docker.com/r/mrahul22/abc-retail) and
+[`mrahul22/xyz-admin`](https://hub.docker.com/r/mrahul22/xyz-admin) (each tagged with the version and `latest`).
 
 The token never appears in logs: it's bound from Jenkins credentials and piped to `docker login --password-stdin`.
 GitHub can't reach a laptop, so the pipeline polls instead of using a webhook; on a public server, a webhook replaces polling.
