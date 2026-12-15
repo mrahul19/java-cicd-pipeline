@@ -1,0 +1,25 @@
+# Local Kubernetes cluster for the lab: one control-plane node and one worker, in Docker (kind).
+# Created by k8s/cluster/create-cluster.sh.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: java-cicd
+# Docker Desktop on an older WSL2 kernel (5.15) runs cgroup v1, which Kubernetes 1.35+ refuses by default.
+# This lets the kubelet start anyway. On a cgroup v2 host (current WSL kernels, Linux, macOS) it has no effect.
+# The lasting fix is cgroup v2 in WSL (kernelCommandLine = cgroup_no_v1=all in %UserProfile%\.wslconfig).
+kubeadmConfigPatches:
+  - |
+    kind: KubeletConfiguration
+    failCgroupV1: false
+nodes:
+  - role: control-plane
+    image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+    # The two NodePort services, reachable from the laptop (127.0.0.1 only)
+    extraPortMappings:
+      - containerPort: 30081
+        hostPort: 30081
+        listenAddress: "127.0.0.1"
+      - containerPort: 30082
+        hostPort: 30082
+        listenAddress: "127.0.0.1"
+  - role: worker
+    image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5

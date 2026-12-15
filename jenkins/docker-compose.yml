@@ -3,6 +3,7 @@
 #   agent        Jenkins SSH build agent (builds, tests, Docker images, runs Ansible)
 #   docker-host  separate Docker host that Ansible deploys to over SSH
 #
+#   k8s/cluster/create-cluster.sh   # once: the kind cluster + Jenkins' kubeconfig
 #   cd jenkins
 #   ./setup.sh                 # once: SSH keys + .env with a random admin password
 #   docker compose up -d --build
@@ -25,6 +26,7 @@ services:
       - agent_key
       - agent_host_key.pub
       - deploy_key
+      - kubeconfig
     mem_limit: 1536m
     restart: unless-stopped
 
@@ -41,6 +43,10 @@ services:
       - agent_key.pub
       - agent_host_key
       - known_hosts
+    networks:
+      - default
+      # The kind cluster's network, so Ansible can reach the Kubernetes API (create the cluster first)
+      - kind
     mem_limit: 2g
     restart: unless-stopped
 
@@ -78,6 +84,9 @@ secrets:
     file: secrets/docker_host_key
   known_hosts:
     file: secrets/known_hosts
+  # Written by k8s/cluster/create-cluster.sh: the least-privilege "deployer" service account
+  kubeconfig:
+    file: secrets/kubeconfig
 
 volumes:
   jenkins_home:
@@ -89,3 +98,6 @@ networks:
   default:
     # Fixed name so pipelines can attach smoke-test containers to it
     name: cicd-jenkins
+  kind:
+    # Created by kind (k8s/cluster/create-cluster.sh)
+    external: true

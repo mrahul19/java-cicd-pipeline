@@ -1,0 +1,41 @@
+# One-off smoke-test pod, run after every rollout: calls the service from inside the cluster
+# (through Kubernetes DNS and the Service, as other apps would) and checks the expected version is live.
+# Ansible sets EXPECTED_VERSION; run by hand it just checks the service is UP.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: xyz-admin-smoke-test
+  namespace: java-cicd
+  labels:
+    app.kubernetes.io/name: xyz-admin-smoke-test
+    app.kubernetes.io/part-of: java-cicd-pipeline
+spec:
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65534
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: smoke-test
+      image: curlimages/curl:8.24.0
+      env:
+        - name: EXPECTED_VERSION
+          value: ""
+      command: ["sh", "-c"]
+      args:
+        - |
+          set -eu
+          body=$(curl -fsS --retry 5 --retry-all-errors --retry-delay 2 http://xyz-admin/health)
+          echo "$body"
+          echo "$body" | grep -q '"status":"UP"'
+          [ -z "$EXPECTED_VERSION" ] || echo "$body" | grep -q "\"version\":\"$EXPECTED_VERSION\""
+          curl -fsS -o /dev/null http://xyz-admin/viewUsers
+          echo "smoke test passed"
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests: { cpu: 10m, memory: 16Mi }
+        limits: { memory: 32Mi }

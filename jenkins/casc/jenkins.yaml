@@ -68,6 +68,12 @@ credentials:
               privateKeySource:
                 directEntry:
                   privateKey: ${readFile:/run/secrets/deploy_key}
+          - file:
+              scope: GLOBAL
+              id: kubeconfig-deployer
+              description: kubeconfig for the kind cluster, service account java-cicd/deployer (one namespace only)
+              fileName: kubeconfig
+              secretBytes: ${readFileBase64:/run/secrets/kubeconfig}
           - string:
               scope: GLOBAL
               id: dockerhub-token
