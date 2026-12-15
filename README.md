@@ -37,8 +37,8 @@ Built in small steps; each one is committed only when it works.
 | 1 | Both apps rebuilt: Servlet 4 on Tomcat 9, JUnit 5 + Mockito tests, JaCoCo coverage gate, Maven wrapper | Done |
 | 2 | Dockerfiles: WAR onto Tomcat 9, health checks, non-root, Hadolint-clean, Trivy-scanned | Done |
 | 3 | Jenkins controller + agent, compile / test / package jobs, full pipeline, push to Docker Hub | Done |
-| 4 | Ansible: build image and run container on the Docker host; deploy to Kubernetes; called from Jenkins | Next |
-| 5 | Kubernetes: pod, deployment and service manifests on a local kind cluster | To do |
+| 4 | Ansible: build image and run container on a separate Docker host over SSH; called from Jenkins | Done |
+| 5 | Kubernetes: pod, deployment and service manifests on a local kind cluster, deployed by Ansible | Next |
 | 6 | Prometheus + node-exporter + Grafana dashboard (CPU total / per core / breakdown, memory, network) | To do |
 | 7 | GitHub Actions mirror, write-up with screenshots per task | To do |
 
@@ -146,20 +146,22 @@ with the agent's host key checked (no blind trust-on-first-use). The agent has J
 | `<service>/1-compile` | `mvnw compile` |
 | `<service>/2-test` | Unit tests, JUnit results, coverage gate (fails under 80%) |
 | `<service>/3-package` | WAR, then the Docker image with the WAR on Tomcat |
-| `<service>/ci-chain` | Runs 1 → 2 → 3 in order, stopping at the first failure |
+| `<service>/4-deploy` | Ansible copies the WAR to the Docker host, builds the image there and runs the container |
+| `<service>/ci-chain` | Runs 1 → 2 → 3 → 4 in order, stopping at the first failure |
 | `java-cicd-pipeline` | The full pipeline from the Jenkinsfile, for one or both services; polls GitHub every 5 minutes |
 
-**Full pipeline** (both services, run of 15 Dec 2026: 159 s including the push)
+**Full pipeline** (both services, run of 15 Dec 2026: 166 s from commit to running on the Docker host)
 
 | Stage | Time | What |
 |---|---|---|
 | Compile | 4 s | `mvnw clean compile` |
-| Test | 33 s | 62 tests; JUnit trend and JaCoCo coverage published; build fails if coverage < 80% |
-| Package | 5 s | WARs archived and fingerprinted |
-| Docker image | 14 s | Tagged `1.0.<build>-<git sha>` and `latest` |
-| Image scan | 37 s | Trivy: reports HIGH and CRITICAL, **fails the build on any fixable CRITICAL** |
-| Smoke test | 19 s | Runs each new image, waits for `healthy`, checks `/health` reports this exact version |
-| Push | 28 s | To Docker Hub, only when `DOCKERHUB_USER` is set in `jenkins/.env` |
+| Test | 23 s | 62 tests; JUnit trend and JaCoCo coverage published; build fails if coverage < 80% |
+| Package | 9 s | WARs archived and fingerprinted |
+| Docker image | 9 s | Tagged `1.0.<build>-<git sha>` and `latest` |
+| Image scan | 22 s | Trivy: reports HIGH and CRITICAL, **fails the build on any fixable CRITICAL** |
+| Smoke test | 18 s | Runs each new image, waits for `healthy`, checks `/health` reports this exact version |
+| Push | 29 s | To Docker Hub, only when `DOCKERHUB_USER` is set in `jenkins/.env` |
+| Deploy (Ansible) | 40 s | Ansible deploys that exact version to the Docker host and waits until it is healthy |
 
 Published images: [`mrahul22/abc-retail`](https://hub.docker.com/r/mrahul22/abc-retail) and
 [`mrahul22/xyz-admin`](https://hub.docker.com/r/mrahul22/xyz-admin) (each tagged with the version and `latest`).
@@ -170,6 +172,32 @@ GitHub can't reach a laptop, so the pipeline polls instead of using a webhook; o
 > The agent uses the host's Docker engine through its socket. That is effectively root on the Docker host:
 > fine for a single-user local lab, but a shared server would use rootless Docker, Kaniko or a dedicated build VM instead.
 
+## Ansible (deploy to a Docker host)
+
+The brief deploys to a separate Docker host (an EC2 instance) with Ansible. Locally, `docker-host` plays that machine:
+its own Docker engine, reachable **only over SSH**, as user `deploy`, with key-only login and a pinned host key.
+Apps deployed there answer on http://localhost:9081 (abc-retail) and http://localhost:9082 (xyz-admin).
+
+[`ansible/deploy-docker.yml`](ansible/deploy-docker.yml) deploys one service, in one of two modes:
+
+| `image_source` | How the image gets there | Used by |
+|---|---|---|
+| `registry` (default) | Pulls the exact image Jenkins built, scanned and pushed: build once, deploy the same bits | `java-cicd-pipeline` when Docker Hub is configured |
+| `build` | Copies the WAR and Dockerfile to the host and builds the image there (the brief's "create image and container") | `<service>/4-deploy`; the pipeline when Docker Hub is not configured |
+
+Then it (re)starts the container and **waits until `/health` reports the new version**, so a deploy
+that starts but serves the old version, or never becomes healthy, fails the build.
+Run twice with the same version, it changes nothing (idempotent).
+
+```bash
+# run from the Jenkins agent, where Ansible, the inventory's network and the pinned host key live
+cd ansible
+ansible-playbook deploy-docker.yml --private-key <deploy key> -e app=abc-retail -e version=1.0.7-154e67b -e image_ns=mrahul22
+```
+
+Jenkins passes the SSH key from its credential store (`docker-host-ssh`), so it never sits in the workspace.
+On real infrastructure only [`inventory/lab.ini`](ansible/inventory/lab.ini) changes, to point at the real host.
+
 ## Repository layout
 
 ```
@@ -177,12 +205,13 @@ apps/abc-retail/      Project 1 service (Maven WAR module + Dockerfile)
 apps/xyz-admin/       Project 2 service (Maven WAR module + Dockerfile)
 docker-compose.yml    run both containers locally
 Jenkinsfile           full delivery pipeline
-jenkins/              controller + agent images, Configuration as Code, Job DSL, setup script
+jenkins/              lab compose (controller, agent, Docker host), Configuration as Code, Job DSL, setup script
+ansible/              deploy playbook, inventory, and the Docker host image
 pom.xml               parent build: shared versions, test and coverage settings
 mvnw, mvnw.cmd        Maven wrapper
 ```
 
-More folders (`ansible/`, `k8s/`, `monitoring/`, `docs/`) arrive with the steps above.
+More folders (`k8s/`, `monitoring/`, `docs/`) arrive with the steps above.
 
 ## Tech
 
