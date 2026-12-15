@@ -108,7 +108,7 @@ jobs:
         run: |
           python3 -m venv /tmp/ansible && . /tmp/ansible/bin/activate
           pip install --quiet "ansible-core==2.19.*"
-          ansible-galaxy collection install --quiet community.docker:==5.4.2 kubernetes.core:==7.0.0
+          ansible-galaxy collection install community.docker:==5.4.2 kubernetes.core:==7.0.0
           cd ansible
           ansible-playbook deploy-docker.yml --syntax-check
           ansible-playbook deploy-k8s.yml --syntax-check
